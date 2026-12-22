@@ -66,9 +66,11 @@ def app_details_func(request, app_name):
     """
     app = get_object_or_404(App, active=True, name=app_name)
     result = obj_to_dict(app, ('name', 'fullname', 'page_url'))
-    result['platforms'] = {
-        platform: _latest_release_to_obj(
-            platform, app.releases_for_display(platform)[0])
-        for platform in app.platforms
-    }
+    platforms = {}
+    for platform in app.platforms:
+        releases = app.releases_for_display(platform)
+        # its last release can be deactivated after app.platforms was read
+        if releases:
+            platforms[platform] = _latest_release_to_obj(platform, releases[0])
+    result['platforms'] = platforms
     return json_response(result)

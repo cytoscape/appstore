@@ -7,6 +7,7 @@ Replace this with more appropriate tests for your application.
 import datetime
 import itertools
 import json
+from unittest import mock
 from django.core.files.uploadedfile import SimpleUploadedFile
 
 from django.test import TestCase, override_settings
@@ -254,6 +255,24 @@ class AppDetailsTestCase(TestCase):
 
     def test_active_app_without_releases_lists_no_platforms(self):
         self.assertEqual({}, self.get_details()['platforms'])
+
+    def test_release_deactivated_during_the_request(self):
+        # an editor can deactivate a release after the app lookup has found the
+        # app's platforms and before that platform's releases are read
+        self.add_release(Platform.DESKTOP, '4.6.0')
+        self.add_release(Platform.SERVICE, '1.2')
+        releases_for_display = App.releases_for_display
+
+        def deactivate_desktop_first(app, platform):
+            Release.objects.filter(app=app).update(active=False)
+            return releases_for_display(app, platform)
+
+        with mock.patch.object(App, 'releases_for_display',
+                               deactivate_desktop_first):
+            platforms = self.get_details()['platforms']
+        service = {'latest_version': '1.2',
+                   'service_endpoint': 'https://service.example.org/1.2'}
+        self.assertEqual({'service': service}, platforms)
 
     def test_inactive_app_not_found(self):
         self.add_release(Platform.DESKTOP, '4.6.0')
