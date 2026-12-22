@@ -1,4 +1,6 @@
-from apps.models import App
+from django.shortcuts import get_object_or_404
+
+from apps.models import App, Platform
 from util.view_util import obj_to_dict, iter_to_dict, json_response
 
 
@@ -30,3 +32,43 @@ def all_apps_func(request):
     all_apps = App.objects.filter(active=True)
     all_apps_fmt = [_app_to_obj(app) for app in all_apps if app.has_releases]
     return json_response(all_apps_fmt)
+
+
+def _latest_release_to_obj(platform, release):
+    """
+    Describes 'release', the latest release of an App on 'platform'
+
+    :param platform: one of :py:class:`~apps.models.Platform`
+    :param release: a Release, WebBundleRelease or ServiceRelease
+    :return:
+    :rtype: dict
+    """
+    result = {'latest_version': release.version}
+    if platform == Platform.DESKTOP:
+        result['released'] = release.created_iso
+        result['download_url'] = release.release_download_url
+    elif platform == Platform.WEB:
+        result['manifest_url'] = release.manifest_url
+    elif platform == Platform.SERVICE:
+        result['service_endpoint'] = release.service_endpoint
+    return result
+
+
+def app_details_func(request, app_name):
+    """
+    Gets the active App named 'app_name', with its latest release on each
+    platform it has releases on, chosen as its app page does
+
+    :param request:
+    :param app_name: name of the App
+    :return: App name, fullname, page_url and platforms in json format,
+             or 404 if no active App has that name
+    """
+    app = get_object_or_404(App, active=True, name=app_name)
+    result = obj_to_dict(app, ('name', 'fullname', 'page_url'))
+    result['platforms'] = {
+        platform: _latest_release_to_obj(
+            platform, app.releases_for_display(platform)[0])
+        for platform in app.platforms
+    }
+    return json_response(result)
