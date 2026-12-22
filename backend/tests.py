@@ -4,13 +4,16 @@ when you run "manage.py test".
 
 Replace this with more appropriate tests for your application.
 """
+import datetime
+import itertools
 import json
+from unittest import mock
 from django.core.files.uploadedfile import SimpleUploadedFile
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from apps.models import App
 from apps.models import Release
-from apps.models import ServiceRelease, WebBundleRelease
+from apps.models import Platform, ServiceRelease, WebBundleRelease
 from django.conf import settings
 
 SMALL_GIF = (
@@ -157,3 +160,125 @@ class AllAppsReleaseShapeTestCase(TestCase):
         self.assertEqual('3.0', releases[0]['version'])
         self.assertEqual('3.10', releases[0]['works_with'])
         self.assertEqual('/download/jarapp/3.0', releases[0]['release_download_url'])
+
+
+RELEASED = datetime.datetime(2026, 8, 24, 11, 19, 31)
+
+
+@override_settings(CDN_BASE_URL='https://apps.cytoscape.org/web/')
+class AppDetailsTestCase(TestCase):
+    """
+    /backend/app/<name> (#159): an active app's latest release on each platform
+    it has active releases on, by the app page's rules: the newest Desktop and
+    Web release, and the Service release with the highest version.
+    """
+
+    def setUp(self):
+        self.app = App.objects.create(name='networkanalyzer', fullname='NetworkAnalyzer', active=True)
+
+    def add_release(self, platform, version, days_old=0, active=True, app=None):
+        app = app or self.app
+        if platform == Platform.DESKTOP:
+            release = Release.objects.create(app=app, version=version, works_with='3.10', active=active,
+                                             release_file=SimpleUploadedFile(app.name + '.jar', b'hello'))
+        elif platform == Platform.WEB:
+            release = WebBundleRelease.objects.create(app=app, version=version, active=active,
+                                                      bundle_hash='abc123')
+        else:
+            release = ServiceRelease.objects.create(app=app, version=version, active=active,
+                                                    service_endpoint='https://service.example.org/' + version)
+        # created is auto_now_add, so set it after the insert
+        type(release).objects.filter(pk=release.pk).update(
+            created=RELEASED - datetime.timedelta(days=days_old))
+        return release
+
+    def get_details(self, name='networkanalyzer'):
+        response = self.client.get('/backend/app/' + name)
+        self.assertEqual(200, response.status_code)
+        return response.json()
+
+    def test_app_on_every_platform(self):
+        self.add_release(Platform.DESKTOP, '4.6.0')
+        self.add_release(Platform.WEB, '1.0')
+        self.add_release(Platform.SERVICE, '1.2')
+        platforms = {
+            'desktop': {'latest_version': '4.6.0', 'released': '2026-08-24T11:19:31',
+                        'download_url': '/download/networkanalyzer/4.6.0'},
+            'web': {'latest_version': '1.0',
+                    'manifest_url': 'https://apps.cytoscape.org/web/networkanalyzer/1.0/manifest.json'},
+            'service': {'latest_version': '1.2', 'service_endpoint': 'https://service.example.org/1.2'},
+        }
+        self.assertEqual({'name': 'networkanalyzer', 'fullname': 'NetworkAnalyzer',
+                          'page_url': '/apps/networkanalyzer', 'platforms': platforms},
+                         self.get_details())
+
+    def test_desktop_only_app(self):
+        self.add_release(Platform.DESKTOP, '4.6.0')
+        self.assertEqual({'desktop': {'latest_version': '4.6.0', 'released': '2026-08-24T11:19:31',
+                                      'download_url': '/download/networkanalyzer/4.6.0'}},
+                         self.get_details()['platforms'])
+
+    def test_lists_only_the_platforms_the_app_has_releases_on(self):
+        for count in range(1, len(Platform.values) + 1):
+            for platforms in itertools.combinations(Platform.values, count):
+                with self.subTest(platforms=platforms):
+                    name = 'app' + ''.join(platforms)
+                    app = App.objects.create(name=name, fullname=name, active=True)
+                    for platform in platforms:
+                        self.add_release(platform, '1.0', app=app)
+                    self.assertEqual(list(platforms), list(self.get_details(name)['platforms']))
+
+    def test_inactive_releases_left_out(self):
+        self.add_release(Platform.DESKTOP, '4.6.0', days_old=1)
+        self.add_release(Platform.DESKTOP, '4.7.0', active=False)
+        self.add_release(Platform.WEB, '1.0', active=False)
+        self.add_release(Platform.SERVICE, '1.2', active=False)
+        self.assertEqual({'desktop': {'latest_version': '4.6.0', 'released': '2026-08-23T11:19:31',
+                                      'download_url': '/download/networkanalyzer/4.6.0'}},
+                         self.get_details()['platforms'])
+
+    def test_desktop_and_web_latest_is_newest_release(self):
+        self.add_release(Platform.DESKTOP, '4.6.0', days_old=30)
+        self.add_release(Platform.DESKTOP, '4.5.1', days_old=0)
+        self.add_release(Platform.WEB, '1.1', days_old=30)
+        self.add_release(Platform.WEB, '1.0.1', days_old=0)
+        platforms = self.get_details()['platforms']
+        self.assertEqual('4.5.1', platforms['desktop']['latest_version'])
+        self.assertEqual('1.0.1', platforms['web']['latest_version'])
+
+    def test_service_latest_is_highest_version(self):
+        self.add_release(Platform.SERVICE, '1.10', days_old=5)
+        self.add_release(Platform.SERVICE, '1.9', days_old=1)
+        self.assertEqual({'service': {'latest_version': '1.10',
+                                      'service_endpoint': 'https://service.example.org/1.10'}},
+                         self.get_details()['platforms'])
+
+    def test_active_app_without_releases_lists_no_platforms(self):
+        self.assertEqual({}, self.get_details()['platforms'])
+
+    def test_release_deactivated_during_the_request(self):
+        # an editor can deactivate a release after the app lookup has found the
+        # app's platforms and before that platform's releases are read
+        self.add_release(Platform.DESKTOP, '4.6.0')
+        self.add_release(Platform.SERVICE, '1.2')
+        releases_for_display = App.releases_for_display
+
+        def deactivate_desktop_first(app, platform):
+            Release.objects.filter(app=app).update(active=False)
+            return releases_for_display(app, platform)
+
+        with mock.patch.object(App, 'releases_for_display',
+                               deactivate_desktop_first):
+            platforms = self.get_details()['platforms']
+        service = {'latest_version': '1.2',
+                   'service_endpoint': 'https://service.example.org/1.2'}
+        self.assertEqual({'service': service}, platforms)
+
+    def test_inactive_app_not_found(self):
+        self.add_release(Platform.DESKTOP, '4.6.0')
+        self.app.active = False
+        self.app.save()
+        self.assertEqual(404, self.client.get('/backend/app/networkanalyzer').status_code)
+
+    def test_unknown_app_not_found(self):
+        self.assertEqual(404, self.client.get('/backend/app/nosuchapp').status_code)

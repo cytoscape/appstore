@@ -57,5 +57,35 @@
     ...
    ]
   </pre>
+
+  <h2>App Details</h2>
+  <h4>URL</h4>
+  <pre>http://apps.cytoscape.org/backend/app/&lsaquo;app name&rsaquo;</pre>
+
+  <h4>Response</h4>
+  Returns an active app and its latest release on each platform it has releases on,
+  or 404 if there is no active app with that name.
+  <pre>
+   {
+    'name':      &lsaquo;app name in the app page's URL&rsaquo;,
+    'fullname':  &lsaquo;app name that's shown to the user&rsaquo;,
+    'page_url':  &lsaquo;URL of the app's page&rsaquo;,
+    'platforms': { // only the platforms the app has releases on
+     'desktop': {
+       'latest_version':   &lsaquo;version of the newest release&rsaquo;,
+       'released':         &lsaquo;the date and time it was released in ISO format&rsaquo;,
+       'download_url':     &lsaquo;URL for downloading the app jar&rsaquo;,
+     },
+     'web': {
+       'latest_version':   &lsaquo;version of the newest web bundle&rsaquo;,
+       'manifest_url':     &lsaquo;URL of the web bundle's manifest&rsaquo;,
+     },
+     'service': {
+       'latest_version':   &lsaquo;the highest version of the service&rsaquo;,
+       'service_endpoint': &lsaquo;URL of the service&rsaquo;,
+     }
+    }
+   }
+  </pre>
  </body>
 </html>
